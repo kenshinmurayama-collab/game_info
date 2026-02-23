@@ -2,7 +2,7 @@
 
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -210,20 +210,23 @@ class SQLiteStorage:
         Returns:
             list[NewsItem]: 未通知アイテムのリスト
         """
+        # SQLiteのdatetime()はタイムゾーン付きISO8601を正しく比較できないため
+        # Python側でフィルタリングする
+        cutoff = datetime.now(JST) - timedelta(hours=since_hours)
+
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
                 """
                 SELECT * FROM news_items
                 WHERE notified_at IS NULL
-                AND datetime(fetched_at) > datetime('now', ? || ' hours')
                 ORDER BY importance DESC, fetched_at DESC
                 """,
-                (f"-{since_hours}",),
             )
             rows = cursor.fetchall()
 
-        return [self._row_to_news_item(row) for row in rows]
+        items = [self._row_to_news_item(row) for row in rows]
+        return [item for item in items if item.fetched_at >= cutoff]
 
     def get_items_for_digest(self, since_hours: int = 24) -> list[NewsItem]:
         """
@@ -235,19 +238,22 @@ class SQLiteStorage:
         Returns:
             list[NewsItem]: アイテムのリスト
         """
+        # SQLiteのdatetime()はタイムゾーン付きISO8601を正しく比較できないため
+        # Python側でフィルタリングする
+        cutoff = datetime.now(JST) - timedelta(hours=since_hours)
+
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
                 """
                 SELECT * FROM news_items
-                WHERE datetime(fetched_at) > datetime('now', ? || ' hours')
                 ORDER BY importance DESC, fetched_at DESC
                 """,
-                (f"-{since_hours}",),
             )
             rows = cursor.fetchall()
 
-        return [self._row_to_news_item(row) for row in rows]
+        items = [self._row_to_news_item(row) for row in rows]
+        return [item for item in items if item.fetched_at >= cutoff]
 
     def _row_to_news_item(self, row: sqlite3.Row) -> NewsItem:
         """SQLite行をNewsItemに変換"""
@@ -286,13 +292,18 @@ class SQLiteStorage:
         Args:
             days: 何日より前のアイテムを削除するか
         """
+        # カットオフ日時をISO形式で計算
+        cutoff = datetime.now(JST) - timedelta(days=days)
+        cutoff_str = cutoff.isoformat()
+
         with sqlite3.connect(self.db_path) as conn:
+            # ISO8601文字列は辞書順で比較可能（同一タイムゾーンなら）
             cursor = conn.execute(
                 """
                 DELETE FROM news_items
-                WHERE datetime(fetched_at) < datetime('now', ? || ' days')
+                WHERE fetched_at < ?
                 """,
-                (f"-{days}",),
+                (cutoff_str,),
             )
             conn.commit()
             logger.info(f"Cleaned up {cursor.rowcount} old items")

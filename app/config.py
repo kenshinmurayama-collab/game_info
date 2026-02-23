@@ -57,8 +57,18 @@ class Config:
         return digest.get("max_items_per_message", 10)
 
     @property
+    def dry_run(self) -> bool:
+        """DRY_RUNモード（通知を送信しない）"""
+        return os.getenv("DRY_RUN", "false").lower() in ("true", "1", "yes")
+
+    @property
     def alerts_enabled(self) -> bool:
-        """即時通知が有効か"""
+        """即時通知が有効か（環境変数でオーバーライド可能）"""
+        # 環境変数が設定されていればそれを優先
+        env_value = os.getenv("ALERTS_ENABLED")
+        if env_value is not None:
+            return env_value.lower() in ("true", "1", "yes")
+        # なければsources.yamlの設定
         alerts = self.sources_config.get("alerts", {})
         return alerts.get("enabled", True)
 

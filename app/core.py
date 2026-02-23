@@ -24,6 +24,7 @@ class GameInfoCore:
         self.notifier = DiscordNotifier(
             webhook_main=config.webhook_main,
             webhook_rumor=config.webhook_rumor,
+            dry_run=config.dry_run,
         )
         self.jst = ZoneInfo(config.timezone)
 

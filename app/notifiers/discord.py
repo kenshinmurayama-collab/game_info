@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 # Discord Webhookの制限
 MAX_EMBEDS_PER_MESSAGE = 10
 RATE_LIMIT_DELAY = 1.0  # 秒
+MAX_RETRIES = 3  # 最大リトライ回数
 
 
 class DiscordNotifier:
@@ -23,14 +24,25 @@ class DiscordNotifier:
         self,
         webhook_main: Optional[str] = None,
         webhook_rumor: Optional[str] = None,
+        dry_run: Optional[bool] = None,
     ):
         """
         Args:
             webhook_main: Main Webhook URL（CONFIRMED/REPORTED用）
             webhook_rumor: Rumor Webhook URL（SIGNAL/RUMOR用）
+            dry_run: Trueなら通知を送信しない（テスト用）
         """
         self.webhook_main = webhook_main or os.getenv("DISCORD_WEBHOOK_MAIN", "")
         self.webhook_rumor = webhook_rumor or os.getenv("DISCORD_WEBHOOK_RUMOR", "")
+
+        # DRY_RUN: 環境変数または引数で設定
+        if dry_run is not None:
+            self.dry_run = dry_run
+        else:
+            self.dry_run = os.getenv("DRY_RUN", "false").lower() in ("true", "1", "yes")
+
+        if self.dry_run:
+            logger.info("DRY_RUN mode: notifications will NOT be sent")
 
         if not self.webhook_main:
             logger.warning("DISCORD_WEBHOOK_MAIN is not set")
@@ -159,17 +171,23 @@ class DiscordNotifier:
         rumor_success = self.send_digest(items, "rumor", title)
         return main_success, rumor_success
 
-    def _send(self, webhook_url: str, payload: dict) -> bool:
+    def _send(self, webhook_url: str, payload: dict, retry_count: int = 0) -> bool:
         """
         Discord Webhookにペイロードを送信する
 
         Args:
             webhook_url: Webhook URL
             payload: 送信データ
+            retry_count: 現在のリトライ回数
 
         Returns:
             bool: 成功ならTrue
         """
+        # DRY_RUNモードなら送信せずに成功を返す
+        if self.dry_run:
+            logger.info(f"[DRY_RUN] Would send: {payload.get('content', '')[:50]}...")
+            return True
+
         try:
             response = requests.post(
                 webhook_url,
@@ -179,10 +197,16 @@ class DiscordNotifier:
 
             if response.status_code == 429:
                 # レート制限
+                if retry_count >= MAX_RETRIES:
+                    logger.error(f"Max retries ({MAX_RETRIES}) exceeded for rate limit")
+                    return False
+
                 retry_after = response.json().get("retry_after", 5)
-                logger.warning(f"Rate limited, waiting {retry_after}s")
-                time.sleep(retry_after)
-                return self._send(webhook_url, payload)
+                # 指数バックオフ: retry_after * (2 ^ retry_count)
+                wait_time = min(retry_after * (2 ** retry_count), 60)
+                logger.warning(f"Rate limited, waiting {wait_time}s (retry {retry_count + 1}/{MAX_RETRIES})")
+                time.sleep(wait_time)
+                return self._send(webhook_url, payload, retry_count + 1)
 
             response.raise_for_status()
             logger.info("Discord notification sent successfully")

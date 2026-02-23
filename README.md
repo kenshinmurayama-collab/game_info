@@ -13,16 +13,34 @@ PS5 / Switch2 / 次世代ハードの最新情報を複数ソースから収集�
 - **即時通知**: 重要度4以上のニュースは即時通知
 - **デイリーダイジェスト**: 毎日08:00 JSTにまとめて通知
 
+## 動作環境
+
+- **Python 3.11以上**（推奨: 3.11.x）
+- macOS / Linux / Windows
+
 ## セットアップ
 
-### 1. 依存関係のインストール
+### 1. Python 3.11のインストール（macOS）
 
 ```bash
-# venvを作成
-python3 -m venv venv
+# Homebrewでインストール
+brew install python@3.11
+
+# バージョン確認
+python3.11 --version
+```
+
+### 2. 依存関係のインストール
+
+```bash
+# venvを作成（Python 3.11を明示）
+python3.11 -m venv venv
 source venv/bin/activate  # macOS/Linux
 # または
 .\venv\Scripts\activate  # Windows
+
+# pipを更新
+pip install -U pip
 
 # 依存関係をインストール
 pip install -e .
@@ -31,7 +49,7 @@ pip install -e .
 pip install -e ".[dev]"
 ```
 
-### 2. 環境変数の設定
+### 3. 環境変数の設定
 
 `.env`ファイルを作成し、Discord Webhook URLを設定します。
 
@@ -40,12 +58,17 @@ cp .env.example .env
 # .envを編集してWebhook URLを設定
 ```
 
-```
+```bash
+# 必須: Discord Webhook URL
 DISCORD_WEBHOOK_MAIN=https://discord.com/api/webhooks/YOUR_MAIN_WEBHOOK
 DISCORD_WEBHOOK_RUMOR=https://discord.com/api/webhooks/YOUR_RUMOR_WEBHOOK
+
+# オプション: 通知制御
+DRY_RUN=false          # true にすると通知を送信しない（テスト用）
+ALERTS_ENABLED=true    # false にすると即時通知を無効化
 ```
 
-### 3. Discord Webhookの作成
+### 4. Discord Webhookの作成
 
 1. Discordサーバーの設定 → 連携サービス → ウェブフック
 2. 「新しいウェブフック」を作成
@@ -54,17 +77,25 @@ DISCORD_WEBHOOK_RUMOR=https://discord.com/api/webhooks/YOUR_RUMOR_WEBHOOK
 
 ## 使い方
 
+**注意**: `-v`（詳細ログ）オプションはサブコマンドの**前**に置きます。
+
 ### 1回実行（テスト用）
 
 ```bash
 # 情報取得 + 即時通知
 python -m app run --once
 
+# 詳細ログ付き（-v はサブコマンドの前）
+python -m app -v run --once
+
 # 即時通知なしで取得のみ
 python -m app run --once --no-alerts
 
 # 取得 + ダイジェスト送信
 python -m app run --once --digest
+
+# DRY_RUN: 通知を送信せずにテスト
+DRY_RUN=true python -m app -v run --once
 ```
 
 ### 通知テスト
@@ -83,13 +114,22 @@ python -m app test-notify --webhook rumor
 ### 常駐モード（デーモン）
 
 ```bash
+# 通常起動
 python -m app run --daemon
+
+# 詳細ログ付き
+python -m app -v run --daemon
+
+# 通知なしでテスト（DRY_RUN）
+DRY_RUN=true python -m app -v run --daemon
 ```
 
 常駐モードでは以下のスケジュールで動作します：
 - **15分ごと**: 情報取得 + 即時通知（重要度4以上）
 - **毎日08:00 JST**: デイリーダイジェスト送信
 - **毎週日曜03:00 JST**: 古いデータのクリーンアップ
+
+**短時間テスト**: Ctrl+C で停止できます。起動直後に1回フェッチが実行されます。
 
 ### ダイジェストのみ送信
 
