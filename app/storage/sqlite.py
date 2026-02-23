@@ -1,0 +1,298 @@
+"""SQLiteストレージ"""
+
+import logging
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from app.models import Confidence, EventType, NewsItem, Platform
+
+logger = logging.getLogger(__name__)
+
+JST = ZoneInfo("Asia/Tokyo")
+
+
+class SQLiteStorage:
+    """SQLiteを使用した永続化ストレージ"""
+
+    def __init__(self, db_path: Optional[Path] = None):
+        """
+        Args:
+            db_path: データベースファイルのパス
+        """
+        if db_path is None:
+            db_path = Path(__file__).parent.parent.parent / "data" / "game_info.db"
+
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        self._init_db()
+
+    def _init_db(self):
+        """データベースを初期化する"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS news_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    normalized_url TEXT NOT NULL,
+                    normalized_title TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    platforms TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    confidence TEXT NOT NULL,
+                    importance INTEGER NOT NULL,
+                    what_changed TEXT,
+                    description TEXT,
+                    published_at TEXT,
+                    fetched_at TEXT NOT NULL,
+                    notified_at TEXT,
+                    webhook_type TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(normalized_url, normalized_title)
+                )
+            """)
+
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_source_id
+                ON news_items(source_id)
+            """)
+
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_fetched_at
+                ON news_items(fetched_at)
+            """)
+
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_notified_at
+                ON news_items(notified_at)
+            """)
+
+            conn.commit()
+
+    def is_duplicate(self, item: NewsItem) -> bool:
+        """
+        重複チェック（正規化URL + 正規化タイトル）
+
+        Args:
+            item: チェック対象のアイテム
+
+        Returns:
+            bool: 重複ならTrue
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                SELECT content_hash FROM news_items
+                WHERE normalized_url = ? AND normalized_title = ?
+                """,
+                (item.normalized_url, item.normalized_title),
+            )
+            row = cursor.fetchone()
+
+            if row is None:
+                return False
+
+            # content_hashが異なれば更新があったとみなす
+            return row[0] == item.content_hash
+
+    def is_updated(self, item: NewsItem) -> bool:
+        """
+        更新チェック（content_hashの変化）
+
+        Args:
+            item: チェック対象のアイテム
+
+        Returns:
+            bool: 更新があればTrue
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                SELECT content_hash FROM news_items
+                WHERE normalized_url = ? AND normalized_title = ?
+                """,
+                (item.normalized_url, item.normalized_title),
+            )
+            row = cursor.fetchone()
+
+            if row is None:
+                return False  # 新規なので更新ではない
+
+            return row[0] != item.content_hash
+
+    def save(self, item: NewsItem) -> int:
+        """
+        アイテムを保存する（重複時は更新）
+
+        Args:
+            item: 保存するアイテム
+
+        Returns:
+            int: レコードID
+        """
+        platforms_str = ",".join(p.value for p in item.platforms)
+        published_at_str = item.published_at.isoformat() if item.published_at else None
+        fetched_at_str = item.fetched_at.isoformat()
+
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO news_items (
+                    normalized_url, normalized_title, content_hash,
+                    title, source_url, source_id, platforms,
+                    event_type, confidence, importance,
+                    what_changed, description, published_at, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(normalized_url, normalized_title) DO UPDATE SET
+                    content_hash = excluded.content_hash,
+                    title = excluded.title,
+                    event_type = excluded.event_type,
+                    confidence = excluded.confidence,
+                    importance = excluded.importance,
+                    what_changed = excluded.what_changed,
+                    description = excluded.description,
+                    published_at = excluded.published_at,
+                    fetched_at = excluded.fetched_at
+                """,
+                (
+                    item.normalized_url,
+                    item.normalized_title,
+                    item.content_hash,
+                    item.title,
+                    item.source_url,
+                    item.source_id,
+                    platforms_str,
+                    item.event_type.value,
+                    item.confidence.value,
+                    item.importance,
+                    item.what_changed,
+                    item.description,
+                    published_at_str,
+                    fetched_at_str,
+                ),
+            )
+            conn.commit()
+            return cursor.lastrowid or 0
+
+    def mark_notified(self, item: NewsItem, webhook_type: str):
+        """
+        通知済みとしてマークする
+
+        Args:
+            item: 通知したアイテム
+            webhook_type: "main" or "rumor"
+        """
+        now_str = datetime.now(JST).isoformat()
+
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                UPDATE news_items
+                SET notified_at = ?, webhook_type = ?
+                WHERE normalized_url = ? AND normalized_title = ?
+                """,
+                (now_str, webhook_type, item.normalized_url, item.normalized_title),
+            )
+            conn.commit()
+
+    def get_unnotified_items(self, since_hours: int = 24) -> list[NewsItem]:
+        """
+        未通知のアイテムを取得する
+
+        Args:
+            since_hours: 何時間以内のアイテムを対象にするか
+
+        Returns:
+            list[NewsItem]: 未通知アイテムのリスト
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                """
+                SELECT * FROM news_items
+                WHERE notified_at IS NULL
+                AND datetime(fetched_at) > datetime('now', ? || ' hours')
+                ORDER BY importance DESC, fetched_at DESC
+                """,
+                (f"-{since_hours}",),
+            )
+            rows = cursor.fetchall()
+
+        return [self._row_to_news_item(row) for row in rows]
+
+    def get_items_for_digest(self, since_hours: int = 24) -> list[NewsItem]:
+        """
+        ダイジェスト用のアイテムを取得する（通知済み含む）
+
+        Args:
+            since_hours: 何時間以内のアイテムを対象にするか
+
+        Returns:
+            list[NewsItem]: アイテムのリスト
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                """
+                SELECT * FROM news_items
+                WHERE datetime(fetched_at) > datetime('now', ? || ' hours')
+                ORDER BY importance DESC, fetched_at DESC
+                """,
+                (f"-{since_hours}",),
+            )
+            rows = cursor.fetchall()
+
+        return [self._row_to_news_item(row) for row in rows]
+
+    def _row_to_news_item(self, row: sqlite3.Row) -> NewsItem:
+        """SQLite行をNewsItemに変換"""
+        platforms = [Platform(p) for p in row["platforms"].split(",") if p]
+
+        published_at = None
+        if row["published_at"]:
+            try:
+                published_at = datetime.fromisoformat(row["published_at"])
+            except ValueError:
+                pass
+
+        fetched_at = datetime.fromisoformat(row["fetched_at"])
+
+        return NewsItem(
+            title=row["title"],
+            source_url=row["source_url"],
+            source_id=row["source_id"],
+            platforms=platforms,
+            event_type=EventType(row["event_type"]),
+            confidence=Confidence(row["confidence"]),
+            importance=row["importance"],
+            what_changed=row["what_changed"] or "",
+            description=row["description"] or "",
+            published_at=published_at,
+            fetched_at=fetched_at,
+            content_hash=row["content_hash"],
+            normalized_url=row["normalized_url"],
+            normalized_title=row["normalized_title"],
+        )
+
+    def cleanup_old_items(self, days: int = 30):
+        """
+        古いアイテムを削除する
+
+        Args:
+            days: 何日より前のアイテムを削除するか
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                DELETE FROM news_items
+                WHERE datetime(fetched_at) < datetime('now', ? || ' days')
+                """,
+                (f"-{days}",),
+            )
+            conn.commit()
+            logger.info(f"Cleaned up {cursor.rowcount} old items")

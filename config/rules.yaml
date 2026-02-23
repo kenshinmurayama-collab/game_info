@@ -1,0 +1,155 @@
+# config/rules.yaml
+version: 1
+
+# event_type と importance（通知の優先度）を決めるためのルール
+# マッチは「タイトル + 本文（取得できる範囲）」に対して行う想定
+# importance: 1(low) - 5(high)
+
+importance_threshold_alert: 4
+
+event_rules:
+  # --- 最優先：発売日/延期/予約/価格 ---
+  - event_type: RELEASE_DATE_CONFIRMED
+    importance: 5
+    patterns:
+      - "発売日決定"
+      - "発売日が決定"
+      - "発売日を発表"
+      - "発売日を公開"
+      - "release date"
+      - "launch date"
+      - "coming .*\\b\\d{4}\\b"   # coming 2026 など（雑に拾う）
+      - "\\b\\d{4}[/.-]\\d{1,2}[/.-]\\d{1,2}\\b"  # 2026/3/21 形式
+
+  - event_type: DELAYED
+    importance: 5
+    patterns:
+      - "延期"
+      - "発売延期"
+      - "発売日を延期"
+      - "release delayed"
+      - "delayed to"
+      - "postponed"
+
+  - event_type: PREORDER_OPEN
+    importance: 4
+    patterns:
+      - "予約開始"
+      - "予約受付"
+      - "予約受付開始"
+      - "pre-order"
+      - "preorder"
+      - "available to pre-order"
+
+  - event_type: PRICE_ANNOUNCED
+    importance: 4
+    patterns:
+      - "価格"
+      - "希望小売価格"
+      - "税込"
+      - "price"
+      - "msrp"
+
+  # --- 発表/イベント ---
+  - event_type: ANNOUNCED
+    importance: 4
+    patterns:
+      - "発表"
+      - "発表しました"
+      - "announced"
+      - "reveal"
+      - "unveiled"
+
+  - event_type: EVENT_ANNOUNCED
+    importance: 4
+    patterns:
+      - "Nintendo Direct"
+      - "ニンテンドーダイレクト"
+      - "State of Play"
+      - "showcase"
+      - "presentation"
+
+  # --- 体験版・アップデート等（即時は低め） ---
+  - event_type: DEMO_AVAILABLE
+    importance: 3
+    patterns:
+      - "体験版"
+      - "demo"
+      - "trial version"
+
+  - event_type: DEV_UPDATE
+    importance: 3
+    patterns:
+      - "開発状況"
+      - "開発進捗"
+      - "開発アップデート"
+      - "development update"
+      - "in development"
+
+  - event_type: PATCH_NOTES
+    importance: 2
+    patterns:
+      - "パッチノート"
+      - "アップデート"
+      - "更新データ"
+      - "ver\\.?\\s*\\d+"
+      - "patch notes"
+      - "update"
+
+  # --- ハード関連（確定） ---
+  - event_type: HARDWARE_CONFIRMED
+    importance: 5
+    patterns:
+      - "新ハード"
+      - "新型"
+      - "次世代機"
+      - "新しいゲーム機"
+      - "new hardware"
+      - "next-gen"
+      - "next generation"
+
+  # --- 噂（文面で検知） ---
+  - event_type: RUMOR
+    importance: 2
+    patterns:
+      - "噂"
+      - "リーク"
+      - "未確認"
+      - "関係者によると"
+      - "と報じられている"
+      - "rumor"
+      - "leak"
+      - "insider"
+      - "unconfirmed"
+
+# confidence 判定（確度ラベル）
+# まずは “ソースのtier” と “本文キーワード” の組み合わせで決める想定
+confidence_rules:
+  # ソース種別で決め打ち（強い）
+  by_source_tier:
+    primary: CONFIRMED
+    aggregator: REPORTED
+    signal: SIGNAL
+
+  # 記事文面で上書き（噂ワードがあればRUMORに落とす）
+  override_to_rumor_if_patterns:
+    - "噂"
+    - "リーク"
+    - "未確認"
+    - "rumor"
+    - "leak"
+    - "unconfirmed"
+
+# URL正規化（utm除去）
+url_normalization:
+  remove_query_prefixes:
+    - "utm_"
+    - "gclid"
+    - "fbclid"
+
+# “インディー除外”はv1では厳密判定せず、タグ付けに寄せる（unknownを許容）
+indie_heuristics:
+  mark_indie_if_patterns:
+    - "indie"
+    - "インディー"
+    - "個人開発"

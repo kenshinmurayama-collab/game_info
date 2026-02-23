@@ -1,0 +1,193 @@
+"""Discord Webhook通知"""
+
+import logging
+import os
+import time
+from typing import Optional
+
+import requests
+
+from app.models import Confidence, DigestMessage, NewsItem
+
+logger = logging.getLogger(__name__)
+
+# Discord Webhookの制限
+MAX_EMBEDS_PER_MESSAGE = 10
+RATE_LIMIT_DELAY = 1.0  # 秒
+
+
+class DiscordNotifier:
+    """Discord Webhookを使用した通知"""
+
+    def __init__(
+        self,
+        webhook_main: Optional[str] = None,
+        webhook_rumor: Optional[str] = None,
+    ):
+        """
+        Args:
+            webhook_main: Main Webhook URL（CONFIRMED/REPORTED用）
+            webhook_rumor: Rumor Webhook URL（SIGNAL/RUMOR用）
+        """
+        self.webhook_main = webhook_main or os.getenv("DISCORD_WEBHOOK_MAIN", "")
+        self.webhook_rumor = webhook_rumor or os.getenv("DISCORD_WEBHOOK_RUMOR", "")
+
+        if not self.webhook_main:
+            logger.warning("DISCORD_WEBHOOK_MAIN is not set")
+        if not self.webhook_rumor:
+            logger.warning("DISCORD_WEBHOOK_RUMOR is not set")
+
+    def _get_webhook_url(self, webhook_type: str) -> str:
+        """webhook_typeに応じたURLを返す"""
+        if webhook_type == "main":
+            return self.webhook_main
+        return self.webhook_rumor
+
+    def send_alert(self, item: NewsItem) -> bool:
+        """
+        即時通知を送信する
+
+        Args:
+            item: 通知するアイテム
+
+        Returns:
+            bool: 成功ならTrue
+        """
+        webhook_url = self._get_webhook_url(item.webhook_type)
+        if not webhook_url:
+            logger.error(f"Webhook URL not configured for {item.webhook_type}")
+            return False
+
+        # 警告プレフィックス
+        alert_prefix = ""
+        if item.confidence == Confidence.RUMOR:
+            alert_prefix = "⚠️ **[RUMOR]** "
+        elif item.confidence == Confidence.SIGNAL:
+            alert_prefix = "⚠️ **[SIGNAL]** "
+        else:
+            alert_prefix = "🔔 **[速報]** "
+
+        # Embed作成
+        digest = DigestMessage(items=[item], webhook_type=item.webhook_type, is_alert=True)
+        embeds = digest.to_discord_embeds(max_items=1)
+
+        payload = {
+            "content": f"{alert_prefix}{item.title}",
+            "embeds": embeds,
+        }
+
+        return self._send(webhook_url, payload)
+
+    def send_digest(
+        self,
+        items: list[NewsItem],
+        webhook_type: str,
+        title: str = "デイリーダイジェスト",
+    ) -> bool:
+        """
+        ダイジェストを送信する（10件ずつ分割）
+
+        Args:
+            items: 通知するアイテムのリスト
+            webhook_type: "main" or "rumor"
+            title: ダイジェストのタイトル
+
+        Returns:
+            bool: 全て成功ならTrue
+        """
+        if not items:
+            logger.info(f"No items to send for {webhook_type} digest")
+            return True
+
+        webhook_url = self._get_webhook_url(webhook_type)
+        if not webhook_url:
+            logger.error(f"Webhook URL not configured for {webhook_type}")
+            return False
+
+        # webhook_typeでフィルタリング
+        filtered_items = [item for item in items if item.webhook_type == webhook_type]
+        if not filtered_items:
+            logger.info(f"No items matching {webhook_type}")
+            return True
+
+        # 10件ずつ分割
+        success = True
+        for i in range(0, len(filtered_items), MAX_EMBEDS_PER_MESSAGE):
+            chunk = filtered_items[i : i + MAX_EMBEDS_PER_MESSAGE]
+            chunk_num = i // MAX_EMBEDS_PER_MESSAGE + 1
+            total_chunks = (len(filtered_items) - 1) // MAX_EMBEDS_PER_MESSAGE + 1
+
+            digest = DigestMessage(items=chunk, webhook_type=webhook_type)
+            embeds = digest.to_discord_embeds(max_items=MAX_EMBEDS_PER_MESSAGE)
+
+            # ヘッダーメッセージ
+            if webhook_type == "rumor":
+                header = f"📢 **{title}（噂・兆候）** ({chunk_num}/{total_chunks})"
+            else:
+                header = f"📢 **{title}** ({chunk_num}/{total_chunks})"
+
+            payload = {
+                "content": header,
+                "embeds": embeds,
+            }
+
+            if not self._send(webhook_url, payload):
+                success = False
+
+            # レート制限対策
+            if i + MAX_EMBEDS_PER_MESSAGE < len(filtered_items):
+                time.sleep(RATE_LIMIT_DELAY)
+
+        return success
+
+    def send_both_digests(
+        self,
+        items: list[NewsItem],
+        title: str = "デイリーダイジェスト",
+    ) -> tuple[bool, bool]:
+        """
+        Main と Rumor 両方のダイジェストを送信する
+
+        Args:
+            items: 通知するアイテムのリスト
+            title: ダイジェストのタイトル
+
+        Returns:
+            tuple[bool, bool]: (main成功, rumor成功)
+        """
+        main_success = self.send_digest(items, "main", title)
+        rumor_success = self.send_digest(items, "rumor", title)
+        return main_success, rumor_success
+
+    def _send(self, webhook_url: str, payload: dict) -> bool:
+        """
+        Discord Webhookにペイロードを送信する
+
+        Args:
+            webhook_url: Webhook URL
+            payload: 送信データ
+
+        Returns:
+            bool: 成功ならTrue
+        """
+        try:
+            response = requests.post(
+                webhook_url,
+                json=payload,
+                timeout=30,
+            )
+
+            if response.status_code == 429:
+                # レート制限
+                retry_after = response.json().get("retry_after", 5)
+                logger.warning(f"Rate limited, waiting {retry_after}s")
+                time.sleep(retry_after)
+                return self._send(webhook_url, payload)
+
+            response.raise_for_status()
+            logger.info("Discord notification sent successfully")
+            return True
+
+        except requests.RequestException as e:
+            logger.error(f"Discord notification failed: {e}")
+            return False

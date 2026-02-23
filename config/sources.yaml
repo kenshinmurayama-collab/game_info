@@ -1,0 +1,95 @@
+timezone: Asia/Tokyo
+
+digest:
+  time: "08:00"
+  max_items_per_message: 10
+
+alerts:
+  enabled: true
+  importance_threshold: 4
+
+sources:
+  - id: ps_blog
+    tier: primary
+    fetch: rss
+    url: "https://blog.playstation.com/feed/"
+    platforms: ["PS5"]
+    poll_minutes: 15
+
+  - id: nintendo_jp_news
+    tier: primary
+    fetch: rss
+    url: "https://www.nintendo.co.jp/news/whatsnew.xml"
+    platforms: ["Switch2"]
+    poll_minutes: 30
+
+  - id: ps_store_upcoming_jp
+    tier: primary
+    fetch: playwright   # まずrequestsで試し、ダメならplaywright
+    url: "https://store.playstation.com/ja-jp/category/82ced94c-ed3f-4d81-9b50-4d4cf1da170b/1"
+    platforms: ["PS5"]
+    poll_minutes: 60
+
+  - id: sie_press
+    tier: primary
+    fetch: html
+    url: "https://sonyinteractive.com/jp/news/press-releases/"
+    platforms: ["PS5","Hardware"]
+    poll_minutes: 60
+
+  - id: nintendo_news_us
+    tier: primary
+    fetch: html
+    url: "https://www.nintendo.com/us/whatsnew/"
+    platforms: ["Switch2"]
+    poll_minutes: 30
+
+  - id: nintendo_direct_archive
+    tier: primary
+    fetch: html
+    url: "https://www.nintendo.com/us/nintendo-direct/archive/"
+    platforms: ["Switch2"]
+    poll_minutes: 180
+
+  - id: my_nintendo_store_coming_soon
+    tier: primary
+    fetch: html
+    url: "https://www.nintendo.com/us/store/coming-soon/"
+    platforms: ["Switch2","Hardware"]
+    poll_minutes: 180
+
+  - id: famitsu_schedule_ps5
+    tier: aggregator
+    fetch: html
+    url: "https://www.famitsu.com/schedule/ps5"
+    platforms: ["PS5"]
+    poll_minutes: 360
+
+  - id: gematsu_feed
+    tier: aggregator
+    fetch: rss
+    url: "https://www.gematsu.com/feed"
+    platforms: ["PS5","Switch2","Multi"]
+    poll_minutes: 60
+
+  - id: vgc_news_feed
+    tier: aggregator
+    fetch: rss
+    url: "https://www.videogameschronicle.com/category/news/feed/"
+    platforms: ["PS5","Switch2","Hardware","Multi"]
+    poll_minutes: 60
+
+signals:
+  - id: patentscope_watch
+    tier: signal
+    fetch: html
+    url: "https://patentscope.wipo.int/search/en/WO2025027803"
+    platforms: ["Hardware"]
+    poll_minutes: 10080  # weekly
+
+  - id: pegi_search
+    tier: signal
+    fetch: html
+    url: "https://pegi.info/"
+    platforms: ["PS5","Switch2","Multi"]
+    poll_minutes: 10080  # weekly
