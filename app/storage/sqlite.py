@@ -57,6 +57,14 @@ class SQLiteStorage:
                 )
             """)
 
+            # アプリケーション状態テーブル（last_digest_at等）
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
+
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_source_id
                 ON news_items(source_id)
@@ -307,3 +315,86 @@ class SQLiteStorage:
             )
             conn.commit()
             logger.info(f"Cleaned up {cursor.rowcount} old items")
+
+    def get_last_digest_at(self, webhook_type: str) -> Optional[datetime]:
+        """
+        前回ダイジェスト実行時刻を取得する
+
+        Args:
+            webhook_type: "main" or "rumor"
+
+        Returns:
+            datetime: 前回実行時刻（なければNone）
+        """
+        key = f"last_digest_at_{webhook_type}"
+
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "SELECT value FROM app_state WHERE key = ?",
+                (key,),
+            )
+            row = cursor.fetchone()
+
+            if row is None:
+                return None
+
+            try:
+                return datetime.fromisoformat(row[0])
+            except ValueError:
+                return None
+
+    def set_last_digest_at(self, webhook_type: str, dt: datetime):
+        """
+        前回ダイジェスト実行時刻を保存する
+
+        Args:
+            webhook_type: "main" or "rumor"
+            dt: 実行時刻（timezone-aware）
+        """
+        key = f"last_digest_at_{webhook_type}"
+        value = dt.isoformat()
+
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO app_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+            conn.commit()
+            logger.info(f"Updated {key} to {value}")
+
+    def get_items_since(
+        self, since: datetime, webhook_type: Optional[str] = None
+    ) -> list[NewsItem]:
+        """
+        指定時刻以降のアイテムを取得する
+
+        Args:
+            since: この時刻以降のアイテムを取得（timezone-aware）
+            webhook_type: "main" or "rumor"（Noneなら全て）
+
+        Returns:
+            list[NewsItem]: アイテムのリスト
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                """
+                SELECT * FROM news_items
+                ORDER BY importance DESC, fetched_at DESC
+                """,
+            )
+            rows = cursor.fetchall()
+
+        items = [self._row_to_news_item(row) for row in rows]
+
+        # fetched_at でフィルタ（Python側）
+        filtered = [item for item in items if item.fetched_at >= since]
+
+        # webhook_type でフィルタ
+        if webhook_type:
+            filtered = [item for item in filtered if item.webhook_type == webhook_type]
+
+        return filtered

@@ -25,18 +25,19 @@ class GameInfoScheduler:
 
     def setup(self):
         """スケジュールを設定する"""
-        # デイリーダイジェスト（08:00 JST）
-        digest_time = self.config.digest_time
-        hour, minute = map(int, digest_time.split(":"))
+        # ダイジェスト（08:00, 20:00 JST等）
+        digest_times = self.config.digest_times
+        for i, digest_time in enumerate(digest_times):
+            hour, minute = map(int, digest_time.split(":"))
 
-        self.scheduler.add_job(
-            self._run_digest,
-            CronTrigger(hour=hour, minute=minute, timezone=self.jst),
-            id="daily_digest",
-            name="Daily Digest",
-            replace_existing=True,
-        )
-        logger.info(f"Scheduled daily digest at {digest_time} JST")
+            self.scheduler.add_job(
+                self._run_digest_link,
+                CronTrigger(hour=hour, minute=minute, timezone=self.jst),
+                id=f"digest_{i}",
+                name=f"Digest ({digest_time})",
+                replace_existing=True,
+            )
+            logger.info(f"Scheduled digest at {digest_time} JST")
 
         # 定期フェッチ（15分ごと）
         self.scheduler.add_job(
@@ -68,13 +69,26 @@ class GameInfoScheduler:
             logger.error(f"Fetch failed: {e}")
 
     def _run_digest(self):
-        """デイリーダイジェストを実行"""
-        logger.info("Running daily digest...")
+        """デイリーダイジェストを実行（旧方式: embed大量送信）"""
+        logger.info("Running daily digest (legacy)...")
         try:
             stats = self.core.run_digest_only()
             logger.info(f"Digest completed: {stats}")
         except Exception as e:
             logger.error(f"Digest failed: {e}")
+
+    def _run_digest_link(self):
+        """ダイジェストを実行（新方式: 静的サイト + URL通知）"""
+        logger.info("Running digest link...")
+        try:
+            stats = self.core.run_digest_link()
+            logger.info(
+                f"Digest link completed: Main={stats['main_items']}, "
+                f"Rumor={stats['rumor_items']}, "
+                f"Sent: main={stats['main_sent']}, rumor={stats['rumor_sent']}"
+            )
+        except Exception as e:
+            logger.error(f"Digest link failed: {e}")
 
     def _run_cleanup(self):
         """週次クリーンアップを実行"""

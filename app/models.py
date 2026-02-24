@@ -132,7 +132,6 @@ class DigestMessage:
 
             embed = {
                 "title": f"[{platform_tags}] {item.title}"[:256],
-                "url": item.source_url,
                 "fields": [
                     {
                         "name": "イベント",
@@ -146,6 +145,10 @@ class DigestMessage:
                     },
                 ],
             }
+
+            # URLが有効な絶対URLの場合のみ設定
+            if item.source_url and item.source_url.startswith(("http://", "https://")):
+                embed["url"] = item.source_url
 
             if item.what_changed:
                 embed["description"] = item.what_changed[:2048]

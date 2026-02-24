@@ -1,7 +1,7 @@
 """コア処理（オーケストレーション）"""
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.classifiers import RuleBasedClassifier
@@ -9,6 +9,7 @@ from app.config import Config
 from app.fetchers import HTMLFetcher, RSSFetcher
 from app.models import NewsItem
 from app.notifiers import DiscordNotifier
+from app.site_generator import SiteGenerator
 from app.storage import SQLiteStorage
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,10 @@ class GameInfoCore:
             webhook_main=config.webhook_main,
             webhook_rumor=config.webhook_rumor,
             dry_run=config.dry_run,
+        )
+        self.site_generator = SiteGenerator(
+            output_dir=config.site_output_dir,
+            site_base_url=config.site_base_url,
         )
         self.jst = ZoneInfo(config.timezone)
 
@@ -125,15 +130,113 @@ class GameInfoCore:
             )
             stats["digest_sent"] = main_ok and rumor_ok
 
-            # 通知済みマーク
+            # 通知済みマーク（成功したwebhook_typeのアイテムのみ）
             for item in items_for_digest:
-                self.storage.mark_notified(item, item.webhook_type)
+                if item.webhook_type == "main" and main_ok:
+                    self.storage.mark_notified(item, item.webhook_type)
+                elif item.webhook_type == "rumor" and rumor_ok:
+                    self.storage.mark_notified(item, item.webhook_type)
 
         return stats
 
     def run_digest_only(self) -> dict:
-        """ダイジェストのみ送信"""
+        """ダイジェストのみ送信（旧方式: embed大量送信）"""
         return self.run_once(send_alerts=False, send_digest=True)
+
+    def run_digest_link(self) -> dict:
+        """
+        新方式ダイジェスト実行（静的サイト生成 + URLリンク通知）
+
+        フロー:
+        1. last_digest_at を取得（main/rumor共通）
+        2. dt以降のitemsを取得
+        3. サイト生成（public/更新）
+        4. DiscordにURL通知（main/rumor）
+        5. 成功した webhook_type の last_digest_at を now に更新
+
+        Returns:
+            dict: 実行結果
+        """
+        now = datetime.now(self.jst)
+        stats = {
+            "main_items": 0,
+            "rumor_items": 0,
+            "main_sent": False,
+            "rumor_sent": False,
+            "site_generated": False,
+            "period_start": None,
+            "period_end": now.isoformat(),
+        }
+
+        # 1. 前回ダイジェスト時刻を取得（main/rumor共通）
+        last_digest_at = self.storage.get_last_digest_at("main")  # 共通で管理
+        if last_digest_at is None:
+            # 初回フォールバック
+            last_digest_at = now - timedelta(hours=self.config.fallback_hours)
+            logger.info(f"No previous digest found, using fallback: {last_digest_at}")
+
+        stats["period_start"] = last_digest_at.isoformat()
+
+        # 2. dt以降のitemsを取得
+        main_items = self.storage.get_items_since(last_digest_at, webhook_type="main")
+        rumor_items = self.storage.get_items_since(last_digest_at, webhook_type="rumor")
+
+        stats["main_items"] = len(main_items)
+        stats["rumor_items"] = len(rumor_items)
+
+        logger.info(f"Digest items - Main: {len(main_items)}, Rumor: {len(rumor_items)}")
+
+        # 3. サイト生成
+        try:
+            site_result = self.site_generator.generate(
+                main_items=main_items,
+                rumor_items=rumor_items,
+                period_start=last_digest_at,
+                period_end=now,
+            )
+            stats["site_generated"] = True
+            logger.info(f"Site generated: {site_result['output_dir']}")
+        except Exception as e:
+            logger.error(f"Site generation failed: {e}")
+            return stats
+
+        # 4. Discord通知（URL中心）
+        # 重要度上位アイテムを取得（オプション）
+        all_items = main_items + rumor_items
+        top_items = sorted(all_items, key=lambda x: x.importance, reverse=True)[:10]
+
+        # Main 通知
+        if main_items or self.config.site_base_url:  # アイテムがなくても通知
+            main_url = site_result.get("main_url", "")
+            main_stats = {"new": len(main_items), "updated": 0}
+            stats["main_sent"] = self.notifier.send_digest_link(
+                webhook_type="main",
+                site_url=main_url,
+                stats=main_stats,
+                top_items=top_items,
+            )
+
+        # Rumor 通知
+        if rumor_items or self.config.site_base_url:  # アイテムがなくても通知
+            rumor_url = site_result.get("rumor_url", "")
+            rumor_stats = {"new": len(rumor_items), "updated": 0}
+            stats["rumor_sent"] = self.notifier.send_digest_link(
+                webhook_type="rumor",
+                site_url=rumor_url,
+                stats=rumor_stats,
+                top_items=top_items,
+            )
+
+        # 5. 成功時のみ last_digest_at を更新
+        # main/rumor 両方成功した場合のみ更新（取りこぼし防止）
+        if stats["main_sent"] and stats["rumor_sent"]:
+            self.storage.set_last_digest_at("main", now)
+            self.storage.set_last_digest_at("rumor", now)
+            logger.info(f"Updated last_digest_at to {now}")
+        else:
+            logger.warning("Digest partially failed, last_digest_at not updated")
+
+        return stats
 
     def cleanup(self, days: int = 30):
         """古いデータをクリーンアップ"""

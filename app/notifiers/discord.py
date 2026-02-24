@@ -171,6 +171,75 @@ class DiscordNotifier:
         rumor_success = self.send_digest(items, "rumor", title)
         return main_success, rumor_success
 
+    def send_digest_link(
+        self,
+        webhook_type: str,
+        site_url: str,
+        stats: dict,
+        top_items: Optional[list[NewsItem]] = None,
+        max_top_items: int = 5,
+    ) -> bool:
+        """
+        ダイジェストリンク通知を送信する（URL中心、1通のみ）
+
+        Args:
+            webhook_type: "main" or "rumor"
+            site_url: サイトURL（例: https://user.github.io/game_info/main.html）
+            stats: 統計情報 {"new": int, "updated": int}
+            top_items: 重要度上位のアイテム（オプション）
+            max_top_items: 上位アイテムの最大表示数
+
+        Returns:
+            bool: 成功ならTrue
+        """
+        webhook_url = self._get_webhook_url(webhook_type)
+        if not webhook_url:
+            logger.error(f"Webhook URL not configured for {webhook_type}")
+            return False
+
+        # ヘッダー
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        jst = ZoneInfo("Asia/Tokyo")
+        now_str = datetime.now(jst).strftime("%Y-%m-%d %H:%M")
+
+        new_count = stats.get("new", 0)
+        updated_count = stats.get("updated", 0)
+
+        if webhook_type == "rumor":
+            header = f"📢 **Digest ({now_str}) - Rumor** / New: {new_count} Updated: {updated_count}"
+        else:
+            header = f"📢 **Digest ({now_str}) - Main** / New: {new_count} Updated: {updated_count}"
+
+        # 本文
+        lines = [header, "", f"🔗 **詳細はこちら:** {site_url}"]
+
+        # 上位アイテムを箇条書き（オプション）
+        if top_items:
+            items_to_show = [
+                item for item in top_items
+                if item.webhook_type == webhook_type
+            ][:max_top_items]
+
+            if items_to_show:
+                lines.append("")
+                lines.append("**📌 注目トピック:**")
+                for item in items_to_show:
+                    platforms = "/".join(p.value for p in item.platforms) if item.platforms else ""
+                    prefix = f"[{platforms}] " if platforms else ""
+                    lines.append(f"• {prefix}{item.title[:60]}{'...' if len(item.title) > 60 else ''}")
+
+        if webhook_type == "rumor":
+            lines.append("")
+            lines.append("⚠️ _Rumorには未確認情報が含まれます_")
+
+        content = "\n".join(lines)
+
+        payload = {"content": content}
+
+        return self._send_text(webhook_url, payload)
+
     def _send(self, webhook_url: str, payload: dict, retry_count: int = 0) -> bool:
         """
         Discord Webhookにペイロードを送信する
@@ -186,6 +255,12 @@ class DiscordNotifier:
         # DRY_RUNモードなら送信せずに成功を返す
         if self.dry_run:
             logger.info(f"[DRY_RUN] Would send: {payload.get('content', '')[:50]}...")
+            return True
+
+        # embedsが空の場合は送信しない
+        embeds = payload.get("embeds", [])
+        if not embeds:
+            logger.info("Skipping send: no embeds to send")
             return True
 
         try:
@@ -207,6 +282,64 @@ class DiscordNotifier:
                 logger.warning(f"Rate limited, waiting {wait_time}s (retry {retry_count + 1}/{MAX_RETRIES})")
                 time.sleep(wait_time)
                 return self._send(webhook_url, payload, retry_count + 1)
+
+            # 4xx エラー（429除く）の場合はレスポンスボディをログ出力
+            if 400 <= response.status_code < 500 and response.status_code != 429:
+                logger.error(
+                    f"Discord API error {response.status_code}: {response.text[:500]}"
+                )
+                return False
+
+            response.raise_for_status()
+            logger.info("Discord notification sent successfully")
+            return True
+
+        except requests.RequestException as e:
+            logger.error(f"Discord notification failed: {e}")
+            return False
+
+    def _send_text(self, webhook_url: str, payload: dict, retry_count: int = 0) -> bool:
+        """
+        テキストのみのペイロードを送信する（embeds不要）
+
+        Args:
+            webhook_url: Webhook URL
+            payload: 送信データ
+            retry_count: 現在のリトライ回数
+
+        Returns:
+            bool: 成功ならTrue
+        """
+        # DRY_RUNモードなら送信せずに成功を返す
+        if self.dry_run:
+            logger.info(f"[DRY_RUN] Would send: {payload.get('content', '')[:100]}...")
+            return True
+
+        try:
+            response = requests.post(
+                webhook_url,
+                json=payload,
+                timeout=30,
+            )
+
+            if response.status_code == 429:
+                # レート制限
+                if retry_count >= MAX_RETRIES:
+                    logger.error(f"Max retries ({MAX_RETRIES}) exceeded for rate limit")
+                    return False
+
+                retry_after = response.json().get("retry_after", 5)
+                wait_time = min(retry_after * (2 ** retry_count), 60)
+                logger.warning(f"Rate limited, waiting {wait_time}s (retry {retry_count + 1}/{MAX_RETRIES})")
+                time.sleep(wait_time)
+                return self._send_text(webhook_url, payload, retry_count + 1)
+
+            # 4xx エラー（429除く）の場合はレスポンスボディをログ出力
+            if 400 <= response.status_code < 500 and response.status_code != 429:
+                logger.error(
+                    f"Discord API error {response.status_code}: {response.text[:500]}"
+                )
+                return False
 
             response.raise_for_status()
             logger.info("Discord notification sent successfully")

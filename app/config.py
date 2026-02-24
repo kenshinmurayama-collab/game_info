@@ -10,6 +10,10 @@ from dotenv import load_dotenv
 # .envを読み込む
 load_dotenv()
 
+# デフォルト値
+DEFAULT_DIGEST_TIMES = ["08:00", "20:00"]
+DEFAULT_FALLBACK_HOURS = 12
+
 
 class Config:
     """アプリケーション設定"""
@@ -102,6 +106,40 @@ class Config:
     def webhook_rumor(self) -> str:
         """Rumor Webhook URL"""
         return os.getenv("DISCORD_WEBHOOK_RUMOR", "")
+
+    @property
+    def digest_times(self) -> list[str]:
+        """ダイジェスト送信時刻のリスト（HH:MM形式）"""
+        env_value = os.getenv("DIGEST_TIMES")
+        if env_value:
+            return [t.strip() for t in env_value.split(",") if t.strip()]
+        digest = self.sources_config.get("digest", {})
+        return digest.get("times", DEFAULT_DIGEST_TIMES)
+
+    @property
+    def fallback_hours(self) -> int:
+        """初回ダイジェスト時のフォールバック時間"""
+        env_value = os.getenv("FALLBACK_HOURS")
+        if env_value:
+            try:
+                return int(env_value)
+            except ValueError:
+                pass
+        digest = self.sources_config.get("digest", {})
+        return digest.get("fallback_hours", DEFAULT_FALLBACK_HOURS)
+
+    @property
+    def site_base_url(self) -> str:
+        """静的サイトのベースURL"""
+        return os.getenv("SITE_BASE_URL", "")
+
+    @property
+    def site_output_dir(self) -> Path:
+        """静的サイトの出力ディレクトリ"""
+        env_value = os.getenv("SITE_OUTPUT_DIR")
+        if env_value:
+            return Path(env_value)
+        return Path(__file__).parent.parent / "public"
 
     def get_rss_sources(self) -> list[dict]:
         """RSS取得のソースを返す"""
